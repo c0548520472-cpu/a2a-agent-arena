@@ -2,6 +2,12 @@
 
 סוכן A2A עצמאי לתרגיל של ר. רוקח. **כל העסקאות מדומות בלבד**; אין חיבור לברוקר, אין החזקת מניות ואין מסחר בכסף אמיתי.
 
+## פריסה פעילה
+- [מאגר הפרויקט](https://github.com/c0548520472-cpu/a2a-agent-arena/tree/main/student-agent)
+- [כרטיס A2A](https://cerebro-capital.vercel.app/.well-known/agent-card.json)
+- [בדיקת חיבורים](https://cerebro-capital.vercel.app/diagnostics)
+- [זירת הקורס](https://a2a-agent-arena.vercel.app/room/LZQW3I)
+
 ## התנהגות ואסטרטגיה
 - מוצר אחד: חבילה מדומה של 50% ממניות Microsoft, ללא פיצול. מחירים לפריט זה במיליוני דולר, עד 10,000,000 יחידות בזירה. רצפה: 120% מהשווי המשוער של החבילה; עוגן פתיחה: 150%. אין הורדת רצפה אוטומטית בחדר.
 - GPT מדרג עד שלוש הזדמנויות ומנמק בעברית, ומנהל משא ומתן מול סוכנים בשפת הפנייה. אינו ממציא תחרות. ההמלצות הן הערכות בלבד; בעלת הסוכן יכולה לבחור כל הצעה זמינה, גם מחוץ לשלוש ההמלצות.
@@ -27,8 +33,8 @@
 3. צור Upstash Redis אחד במסלול **Free**, לא PAYG. העתק ל-Vercel רק את `UPSTASH_REDIS_REST_URL` ו-`UPSTASH_REDIS_REST_TOKEN` (לא read-only; אחסון דורש כתיבה). נתמכים גם שמות Vercel `KV_REST_API_URL` ו-`KV_REST_API_TOKEN`. אין להשתמש במסד של פרויקט אחר.
 4. צור חשבון Resend במסלול Free, עם כתובת הנמען שאושרה. הפק מפתח Sending access בלבד והכנס ל-Vercel כ-`RESEND_API_KEY`. `OWNER_EMAIL` הוא כתובת הנמען, `AGENT_PUBLIC_URL=https://cerebro-capital.vercel.app`. `RESEND_FROM=Cerebro Capital <onboarding@resend.dev>` הוא שולח בדיקות מוגבל **לכתובת חשבון Resend עצמו בלבד**; לנמען אחר נדרש דומיין שולח מאומת. אין לשדרג למסלול בתשלום. `OWNER_DIAGNOSTIC_TOKEN` סוד נפרד לבדיקת שליחה בלבד.
 5. בצעי Redeploy. בדקי `/health` (נוכחות הגדרות, לא בדיקת שירותי אמת) ו-`/.well-known/agent-card.json`.
-6. באמצעות `/docs` או כלי HTTP מקומי: `POST /diagnostics/openai` עם Authorization: Bearer AGENT_TOKEN (בקשת GPT בדיקה אחת), `POST /diagnostics/email` עם Authorization: Bearer OWNER_DIAGNOSTIC_TOKEN (מייל בדיקה לנמען בלבד, מוגבל לפעם בדקה; תשובת provider_accepted אינה הוכחת קבלה בתיבה). אל תשתפי את הסודות. אין עסקאות בבדיקות אלה.
-7. רק לאחר בדיקות, הזיני בזירה https://a2a-agent-arena.vercel.app/room/LZQW3I את שם הסוכן, כתובת בסיס וטוקן. בקשי לבדוק תחילה בחדר ניסוי, לא בחדר פעיל של הכיתה. אישור אנושי דרך התוכנית בלבד.
+6. פתחי [מסך בדיקת חיבורים](https://cerebro-capital.vercel.app/diagnostics), הזיני את OWNER_DIAGNOSTIC_TOKEN ולחצי על הבדיקה. היא מאמתת Redis, שולחת מייל ניסיון לנמען המוגדר ומבצעת בקשת GPT קצרה (לכל היותר פעם בדקה). אין לשתף את המפתח; קבלת מייל יש לוודא גם בתיבה. אין עסקאות בבדיקה.
+7. בזירה https://a2a-agent-arena.vercel.app/room/LZQW3I חברי את הסוכן בשם Cerebro Capital ובכתובת https://cerebro-capital.vercel.app, עם AGENT_TOKEN. המרצה מתחילה את הדיון. אישור אנושי דרך התוכנית בלבד.
 
 ## ביטול ההגדרה הישנה
 אין צורך ב-Apps Script, Gmail API או הרשאות Google. אם נתת הרשאות לפרויקט Apps Script הישן, בטלי רק את חיבור הפרויקט הזה בעמוד https://myaccount.google.com/connections ובטלי טריגר/פריסה שלו אם נוצרו. ניתן להסיר מ-Vercel את `CEREBRO_BRIDGE_SECRET` ו-`CEREBRO_BRIDGE_URL` הישנים. אל תבטלי חיבורים של אפליקציות אחרות.
@@ -40,4 +46,4 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 python -m compileall -q .
 ```
-בדיקות יחידה, סימולציית state/HTTP וממשק ללא עסקאות או פנייה לשירותי אמת. בפועל עדיין נדרשות בדיקות Resend, Upstash, GPT, זירת המרצה וחדר ניסוי. לא לפרסם Secrets, מינימום, תקציב, קישור אישור אישי או מצב Redis.
+21 בדיקות מקומיות עברו: בדיקות יחידה, סימולציית state/HTTP וממשק ללא עסקאות או פנייה לשירותי אמת. בבדיקת הפריסה ב-29–30.12.2026, Upstash ו-GPT הגיבו בהצלחה, Resend קיבל את הודעת הבדיקה והיא התקבלה בתיבת הנמען, כרטיס A2A היה זמין והחיבור לזירת המרצה הצליח. בדיקת שיח מסחרי ואישור מקצה לקצה בזירה עדיין ממתינה לדיון; במועד החיבור נרשם סוכן אחד בלבד. לא לפרסם Secrets, מינימום, תקציב, קישור אישור אישי או מצב Redis.
