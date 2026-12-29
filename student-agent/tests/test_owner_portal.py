@@ -101,6 +101,12 @@ class PortalTests(unittest.TestCase):
                 with self.assertRaises(BridgeError):b.save('TEST12','a1',0,{},[controller.mail('x','y')])
                 self.assertEqual(redis.call_args.args[0],'EVAL')
                 self.assertEqual(redis.call_args.args[2],3)
+    def test_normalize_gmail_only(self):
+        with patch.dict(os.environ, {'OWNER_EMAIL':'  Example123@GMAIL.COM  '}, clear=True):
+            self.assertEqual(Bridge().owner, 'example123@gmail.com')
+        with patch.dict(os.environ, {'OWNER_EMAIL':'Example123@example.test'}, clear=True):
+            self.assertEqual(Bridge().owner, 'Example123@example.test')
+
     def test_mail_diagnostic_requires_separate_owner_secret(self):
         client,_=self.client(self.state)
         with patch.dict(os.environ,{'OWNER_DIAGNOSTIC_TOKEN':'d'*32},clear=True):

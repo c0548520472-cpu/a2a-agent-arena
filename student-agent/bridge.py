@@ -45,6 +45,9 @@ class Bridge:
         self.token = os.getenv('UPSTASH_REDIS_REST_TOKEN') or os.getenv('KV_REST_API_TOKEN') or ''
         self.mail_key = os.getenv('RESEND_API_KEY','')
         self.owner = os.getenv('OWNER_EMAIL','').strip()
+        # Gmail addresses are case-insensitive; Resend's sandbox may compare strings.
+        if self.owner.lower().endswith('@gmail.com'):
+            self.owner = self.owner.lower()
         self.sender = os.getenv('RESEND_FROM','Cerebro Capital <onboarding@resend.dev>')
         self.agent_url = os.getenv('AGENT_PUBLIC_URL','https://cerebro-capital.vercel.app').rstrip('/')
         u = urlparse(self.url)
