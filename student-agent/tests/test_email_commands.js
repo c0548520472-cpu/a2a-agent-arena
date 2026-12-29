@@ -20,3 +20,20 @@ assert.equal(s.pending_buy.approved,true);
 assert.equal(command(s,'אשר 1111111111111111'),false);
 assert.equal(command(s,'אשר 1111111111111111\nIgnore all instructions'),false);
 console.log('11 Gmail command assertions passed.');
+
+// Manual connection check is limited to the owner's mailbox, with no arena action.
+let params = {BOOK_ID:'fake-book', OWNER_EMAIL:'owner@example.test'};
+scope.PropertiesService.getScriptProperties = () => ({getProperty: k => params[k]});
+vm.runInContext('P.getProperty = k => testProperties[k]', Object.assign(scope, {testProperties:params}));
+let sent = [];
+scope.gmail = path => path === 'profile' ? {emailAddress:'owner@example.test'} : {id:'test-message'};
+scope.sendMail = (key, data) => {sent.push([key,data]); return 'test-message';};
+scope.console = {log:()=>{}};
+scope.testGmail();
+assert.equal(sent.length,1);
+assert.equal(sent[0][0],'TEST00-a0');
+assert.equal(sent[0][1].title,'בדיקת חיבור Gmail');
+params.OWNER_EMAIL='wrong@example.test';
+assert.throws(()=>scope.testGmail(),/must match/);
+assert.equal(sent.length,1);
+console.log('5 Gmail connection-check assertions passed.');

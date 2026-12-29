@@ -24,6 +24,16 @@ function setup() {
     ScriptApp.newTrigger('processMailbox').timeBased().everyMinutes(1).create();
   }
 }
+/** Run manually once after setup. Sends one diagnostic email only to the owner. */
+function testGmail() {
+  if (!P.getProperty('BOOK_ID')) throw Error('Run setup first.');
+  const owner = P.getProperty('OWNER_EMAIL');
+  if (!owner || gmail('profile').emailAddress.toLowerCase() !== owner.toLowerCase()) throw Error('OWNER_EMAIL must match the signed-in Gmail account.');
+  const id = sendMail('TEST00-a0', {title:'בדיקת חיבור Gmail', body:'Cerebro Capital מחובר בהצלחה ל-Gmail. זוהי הודעת בדיקה בלבד; לא נבחר מוצר ולא בוצעה עסקה בזירה.'});
+  const delivered = gmail('messages/'+encodeURIComponent(id)+'?format=minimal');
+  if (delivered.id !== id) throw Error('Cannot verify sent message.');
+  console.log('Gmail test: sent and verified in the authenticated mailbox.');
+}
 function jsonOut(x){return ContentService.createTextOutput(JSON.stringify(x)).setMimeType(ContentService.MimeType.JSON);}
 function hex(a){return a.map(x=>('0'+((x+256)%256).toString(16)).slice(-2)).join('');}
 function safeEq(a,b){if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;}
