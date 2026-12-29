@@ -23,3 +23,28 @@ if(!access.room||!access.me||!access.code){reset('מרכז ההחלטות שלך
 PORTAL_HEADERS = {"Cache-Control":"no-store", "Referrer-Policy":"no-referrer", "X-Frame-Options":"DENY",
                   "X-Content-Type-Options":"nosniff",
                   "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"}
+
+DIAGNOSTIC_HTML = r'''<!doctype html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cerebro Capital | בדיקת חיבורים</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#192443;background:#f4f6fa;font:16px/1.6 system-ui,Arial,sans-serif}
+header{background:#192443;color:white;padding:22px 24px;font-size:20px;font-weight:700}
+main{max-width:640px;margin:48px auto;padding:0 16px}section{background:white;border:1px solid #dce3ee;border-radius:16px;padding:28px}h1{margin:0 0 12px;font-size:26px}p{color:#63718a;margin:0 0 24px}
+label{display:block;font-weight:600}input{display:block;width:100%;padding:12px;border:1px solid #aab7cc;border-radius:8px;font:inherit;margin:8px 0 18px;direction:ltr}
+button{background:#3455b2;color:white;border:0;border-radius:8px;padding:12px 20px;font:600 16px system-ui;cursor:pointer}button:disabled{opacity:.55}
+#results{margin-top:20px;white-space:pre-wrap;font-weight:500}footer{font-size:13px;color:#63718a;margin:20px;text-align:center}
+</style></head>
+<body><header>Cerebro Capital</header><main><section><h1>בדיקת חיבורים</h1>
+<p>הבדיקה תוודא שמסד הנתונים פעיל, תשלח אלייך מייל ניסיון ותבצע בקשת GPT קצרה. אין כניסה לתיבת המייל או ביצוע עסקאות.</p>
+<label for="secret">מפתח הבדיקה (OWNER_DIAGNOSTIC_TOKEN)</label>
+<input type="password" id="secret" autocomplete="off" spellcheck="false" placeholder="הדביקי כאן את המפתח שיצרת" minlength="32">
+<button id="run" type="button">בדיקת החיבורים ושליחת מייל ניסיון</button>
+<div id="results" role="status" aria-live="polite"></div></section><footer>המפתח נשלח רק לשרת זה ואינו נשמר בדף. סימולציה לימודית בלבד.</footer></main>
+<script>
+const field=document.getElementById('secret'),button=document.getElementById('run'),results=document.getElementById('results');
+const messages={connected:'החיבור הצליח',provider_accepted:'השליחה התקבלה בשירות Resend. בדקי שהמייל הגיע.',missing_settings:'חסרות הגדרות',not_checked:'טרם נבדק',try_after_one_minute:'אפשר לנסות שוב בעוד דקה',connection_failed:'החיבור נכשל',delivery_failed:'השליחה נכשלה',request_failed:'בקשת GPT נכשלה',missing_api_key:'חסר מפתח OpenAI',response_received:'מודל GPT השיב'};
+function status(v){return messages[v]||'הבדיקה לא הושלמה';}
+button.addEventListener('click',async()=>{let secret=field.value.trim();if(secret.length<32){results.textContent='יש להזין את מפתח הבדיקה המלא.';return;}field.value='';button.disabled=true;results.textContent='בודק את שלושת החיבורים...';
+try{const r=await fetch('/diagnostics/check',{method:'POST',headers:{Authorization:'Bearer '+secret},cache:'no-store'});secret='';if(r.status===401){results.textContent='מפתח הבדיקה שגוי או חסר בפריסה.';return;}if(!r.ok)throw Error('request');const j=await r.json();results.textContent='Upstash: '+status(j.redis)+'\nResend: '+status(j.mail)+'\nOpenAI: '+(j.gpt.ok?'החיבור הצליח':status(j.gpt.status)+(j.gpt.error_type?' ('+j.gpt.error_type+')':''));}catch(e){results.textContent='הבדיקה לא הושלמה. אפשר לנסות שוב.';}finally{secret='';button.disabled=false;}});
+</script></body></html>'''

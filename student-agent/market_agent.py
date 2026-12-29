@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 import controller
 from bridge import Bridge, BridgeError
 from valuation import MAX_PRICE
-from owner_portal import PORTAL_HTML, PORTAL_HEADERS
+from owner_portal import PORTAL_HTML, PORTAL_HEADERS, DIAGNOSTIC_HTML
 
 REQUIRED_PRICES = ("start_price", "min_price", "buy_max_price")
 
@@ -113,15 +113,18 @@ def build_agent(config, name, token, brain, arena_url):
                     "state_store_configured": bridge.state_ready,
                     "notifications_configured": bridge.mail_ready,
                     "market_reference_configured": reference_ready}
-        return {"name": name, "status": "online", "simulation_only": True,
+        return JSONResponse({"name": name, "status": "online", "simulation_only": True,
                 "agent_card": "/.well-known/agent-card.json", "settings": settings,
-                "configuration_complete": all(settings.values())}
+                "configuration_complete": all(settings.values())}, headers={"Cache-Control": "no-store, max-age=0"})
 
     @app.post("/diagnostics/openai")
     def openai_diagnostic(authorization: str = Header("")):
         """Owner-only, one small GPT request; no arena, email or trading actions."""
         if len(token) < 32 or not hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
             raise HTTPException(401, "bad diagnostic key")
+        return check_gpt()
+
+    def check_gpt():
         if not os.getenv("OPENAI_API_KEY"):
             return {"ok": False, "status": "missing_api_key"}
         try:
@@ -146,6 +149,40 @@ def build_agent(config, name, token, brain, arena_url):
             return {"ok":True,"status":"provider_accepted"}
         except BridgeError:
             return {"ok":False,"status":"delivery_failed"}
+
+    @app.get("/diagnostics", response_class=HTMLResponse)
+    def diagnostic_page():
+        return HTMLResponse(DIAGNOSTIC_HTML, headers=PORTAL_HEADERS)
+
+    @app.post("/diagnostics/check")
+    def diagnostic_check(authorization: str = Header("")):
+        """Single owner-authorized check; no arena or trade operations."""
+        secret = os.getenv("OWNER_DIAGNOSTIC_TOKEN", "")
+        if len(secret) < 32 or not hmac.compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
+            raise HTTPException(401, "bad diagnostic key")
+        result = {"redis": "missing_settings", "mail": "not_checked", "gpt": {"ok": False, "status": "not_checked"}}
+        if not bridge.state_ready:
+            return result
+        try:
+            if not bridge.redis("SET", "cc:v2:diagnostic-email", "1", "NX", "EX", 60):
+                result["redis"] = "try_after_one_minute"
+                return result
+            result["redis"] = "connected"
+        except BridgeError:
+            result["redis"] = "connection_failed"
+            return result
+        if bridge.mail_ready:
+            try:
+                bridge.send_mail("TEST00", "a0", {"id": uuid.uuid4().hex,
+                    "title": "בדיקת שליחת מייל עצמאית",
+                    "body": "הסוכן Cerebro Capital שלח הודעת בדיקה. אין לו גישה לתיבת Gmail שלך ולא בוצעה שום עסקה."})
+                result["mail"] = "provider_accepted"
+            except BridgeError:
+                result["mail"] = "delivery_failed"
+        else:
+            result["mail"] = "missing_settings"
+        result["gpt"] = check_gpt()
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     def get_briefing(room, me):
         r = httpx.get(f"{arena_url}/api/rooms/{room}/briefing", params={"me":me}, timeout=4,

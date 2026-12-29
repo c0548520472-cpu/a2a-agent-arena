@@ -106,4 +106,32 @@ class PortalTests(unittest.TestCase):
         with patch.dict(os.environ,{'OWNER_DIAGNOSTIC_TOKEN':'d'*32},clear=True):
             self.assertEqual(client.post('/diagnostics/email',headers={'Authorization':'Bearer '+'s'*32}).status_code,401)
 
+    def test_unified_diagnostic_is_owner_only_rate_limited_and_no_trades(self):
+        client, fake = self.client(self.state)
+        fake.redis = Mock(return_value="OK")
+        fake.send_mail = Mock(return_value=True)
+        page = client.get("/diagnostics")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('type="password"', page.text)
+        self.assertEqual(page.headers["cache-control"], "no-store")
+        self.assertIn("no-store", client.get("/health").headers["cache-control"])
+        with patch.dict(os.environ, {"OWNER_DIAGNOSTIC_TOKEN":"d"*32, "OPENAI_API_KEY":"test"}, clear=True), patch.object(brain,"ask_llm",return_value={"ok":True}) as llm, patch.object(Market,"send") as trade:
+            self.assertEqual(client.post("/diagnostics/check",headers={"Authorization":"Bearer "+"s"*32}).status_code,401)
+            llm.assert_not_called()
+            fake.redis.assert_not_called()
+            fake.send_mail.assert_not_called()
+            auth={"Authorization":"Bearer "+"d"*32}
+            result=client.post("/diagnostics/check",headers=auth)
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(result.json()["redis"],"connected")
+            self.assertEqual(result.json()["mail"],"provider_accepted")
+            self.assertTrue(result.json()["gpt"]["ok"])
+            fake.send_mail.assert_called_once()
+            llm.assert_called_once()
+            fake.redis.return_value=None
+            self.assertEqual(client.post("/diagnostics/check",headers=auth).json()["redis"],"try_after_one_minute")
+            fake.send_mail.assert_called_once()
+            llm.assert_called_once()
+            trade.assert_not_called()
+
 if __name__=='__main__':unittest.main()
