@@ -101,6 +101,33 @@ def build_agent(config, name, token, brain, arena_url):
 
     bridge = Bridge()
 
+    @app.get("/")
+    @app.get("/health")
+    def health():
+        # Only report whether settings are present; never expose their values.
+        reference_ready = bool(not config.get("demo_only") and config.get("market_reference"))
+        settings = {"openai_configured": bool(os.getenv("OPENAI_API_KEY")),
+                    "arena_token_configured": len(token) >= 32,
+                    "gmail_bridge_configured": bridge.ready,
+                    "market_reference_configured": reference_ready}
+        return {"name": name, "status": "online", "simulation_only": True,
+                "agent_card": "/.well-known/agent-card.json", "settings": settings,
+                "configuration_complete": all(settings.values())}
+
+    @app.post("/diagnostics/openai")
+    def openai_diagnostic(authorization: str = Header("")):
+        """Owner-only, one small GPT request; no arena, email or trading actions."""
+        if len(token) < 32 or not hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
+            raise HTTPException(401, "bad diagnostic key")
+        if not os.getenv("OPENAI_API_KEY"):
+            return {"ok": False, "status": "missing_api_key"}
+        try:
+            result = brain.ask_llm("Return only a JSON object.", 'Return {"ok": true}.')
+            return {"ok": result.get("ok") is True, "status": "response_received"}
+        except Exception as exc:
+            print("GPT diagnostic failed:", type(exc).__name__)
+            return {"ok": False, "status": "request_failed", "error_type": type(exc).__name__}
+
     def get_briefing(room, me):
         r = httpx.get(f"{arena_url}/api/rooms/{room}/briefing", params={"me":me}, timeout=4,
                       headers={"Authorization":f"Bearer {pair_key(token,room,'arena')}"})

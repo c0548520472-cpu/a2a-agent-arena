@@ -37,6 +37,8 @@
    - CEREBRO_BRIDGE_SECRET = הסוד השני (משותף אך ורק ל-Vercel ול-Apps Script).
    - CEREBRO_BRIDGE_URL = כתובת Web App לאחר השלב הבא.
 5. פרסי ב-Vercel. בדקי כרטיס ב- https://<project>.vercel.app/.well-known/agent-card.json. כרטיס לבד אינו מוכיח ש-Gmail ו-OpenAI פעילים.
+   - `/` או `/health` מציגים תקינות שרת ונוכחות הגדרות בלבד, ללא חשיפת סודות או מחירים.
+   - בדיקת GPT בפועל: `POST /diagnostics/openai` עם הכותרת `Authorization: Bearer <AGENT_TOKEN>` שהוגדר אצלך. הבדיקה שולחת בקשת GPT קטנה וקבועה אחת בלבד, אינה פונה לזירה או למייל ואינה מבצעת עסקאות. אין להעתיק את הטוקן או מפתח OpenAI לצ'אט או לקוד.
 6. הקימי Gmail bridge לפי ההוראות להלן, הגדירי את כתובתו ב-Vercel ופרסי מחדש.
 7. בזירה https://a2a-agent-arena.vercel.app/room/LZQW3I הזיני שם הסוכן, כתובת הבסיס שלו, AGENT_TOKEN. חברי רק לאחר בדיקות חיבור. אין לשלוח את הטוקן בצ'אט.
 

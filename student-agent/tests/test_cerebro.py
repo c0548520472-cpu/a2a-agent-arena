@@ -104,4 +104,25 @@ class TestCerebro(unittest.TestCase):
                 send.assert_not_called()
         self.assertEqual(client.post("/approval-tick",json={"room":"TEST12","me":"a1"}).status_code,401)
 
+    def test_health_and_owner_only_openai_diagnostic(self):
+        import os
+        secret = "x" * 32
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "fake-api-key"}, clear=True):
+            app = build_agent(CONFIG, "Cerebro Capital", secret, brain, "https://arena.example.test")
+            client = TestClient(app)
+            health = client.get("/").json()
+            self.assertEqual(health["status"], "online")
+            self.assertTrue(health["settings"]["openai_configured"])
+            self.assertFalse(health["configuration_complete"])
+            self.assertNotIn("fake-api-key", str(health))
+            self.assertNotIn(secret, str(health))
+            self.assertNotIn("min_price", health)
+            with patch.object(brain, "ask_llm", return_value={"ok": True}) as llm:
+                self.assertEqual(client.post("/diagnostics/openai").status_code, 401)
+                llm.assert_not_called()
+                result = client.post("/diagnostics/openai", headers={"Authorization": "Bearer " + secret})
+                self.assertTrue(result.json()["ok"])
+                llm.assert_called_once()
+
+
 if __name__=="__main__": unittest.main()
