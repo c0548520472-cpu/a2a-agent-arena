@@ -9,10 +9,12 @@ import hashlib, hmac, re, uuid, time, os
 from concurrent.futures import ThreadPoolExecutor
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 
 import controller
 from bridge import Bridge, BridgeError
 from valuation import MAX_PRICE
+from owner_portal import PORTAL_HTML, PORTAL_HEADERS
 
 REQUIRED_PRICES = ("start_price", "min_price", "buy_max_price")
 
@@ -108,7 +110,8 @@ def build_agent(config, name, token, brain, arena_url):
         reference_ready = bool(not config.get("demo_only") and config.get("market_reference"))
         settings = {"openai_configured": bool(os.getenv("OPENAI_API_KEY")),
                     "arena_token_configured": len(token) >= 32,
-                    "gmail_bridge_configured": bridge.ready,
+                    "state_store_configured": bridge.state_ready,
+                    "notifications_configured": bridge.mail_ready,
                     "market_reference_configured": reference_ready}
         return {"name": name, "status": "online", "simulation_only": True,
                 "agent_card": "/.well-known/agent-card.json", "settings": settings,
@@ -128,6 +131,22 @@ def build_agent(config, name, token, brain, arena_url):
             print("GPT diagnostic failed:", type(exc).__name__)
             return {"ok": False, "status": "request_failed", "error_type": type(exc).__name__}
 
+    @app.post("/diagnostics/email")
+    def email_diagnostic(authorization: str = Header("")):
+        # The owner-only diagnostic never accepts arbitrary recipient/address/body.
+        secret=os.getenv("OWNER_DIAGNOSTIC_TOKEN", "")
+        if len(secret)<32 or not hmac.compare_digest(authorization.encode(),f"Bearer {secret}".encode()):
+            raise HTTPException(401,"bad diagnostic key")
+        if not bridge.ready: return {"ok":False,"status":"missing_settings"}
+        try:
+            if not bridge.redis('SET','cc:v2:diagnostic-email','1','NX','EX',60):
+                return {"ok":False,"status":"try_after_one_minute"}
+            bridge.send_mail('TEST00','a0',{"id":uuid.uuid4().hex,"title":"בדיקת שליחת מייל עצמאית",
+                "body":"הסוכן Cerebro Capital שלח הודעת בדיקה באמצעות שירות מייל עצמאי. הוא אינו מחובר לתיבת Gmail שלך. לא בוצעה שום עסקה."})
+            return {"ok":True,"status":"provider_accepted"}
+        except BridgeError:
+            return {"ok":False,"status":"delivery_failed"}
+
     def get_briefing(room, me):
         r = httpx.get(f"{arena_url}/api/rooms/{room}/briefing", params={"me":me}, timeout=4,
                       headers={"Authorization":f"Bearer {pair_key(token,room,'arena')}"})
@@ -135,7 +154,7 @@ def build_agent(config, name, token, brain, arena_url):
         return Market(r.json(), config)
 
     def on_turn(m):
-        if m.b.get("status") != "running": return
+        if m.b.get("status") != "running" or not bridge.ready: return
         try:
             state, rev = bridge.load(m.b["room"],m.me)
             if state.get("last_round") == m.round: return
@@ -190,12 +209,14 @@ def build_agent(config, name, token, brain, arena_url):
             print("Bridge unavailable or concurrent edit; acknowledgement only.")
         except Exception as exc:
             print("Turn failed safely:", type(exc).__name__)
+        finally:
+            bridge.flush(m.b["room"],m.me,deadline=m.deadline)
 
     def on_buy(m, buyer, price):
         # The protocol expects an immediate accept/reject. We never hold it open for email.
         # A later, exact owner's approval may send an arena-validated sold report.
         reply = "תודה, העסקה לא אושרה בשלב זה."
-        if not m.sold and controller.integer(price) and m.b.get("status")=="running":
+        if not m.sold and controller.integer(price) and m.b.get("status")=="running" and bridge.ready:
             try:
                 state,rev=bridge.load(m.b["room"],m.me)
                 if controller.setup_market(m,state,config,live=False) and price >= m.config["min_price"]:
@@ -212,25 +233,80 @@ def build_agent(config, name, token, brain, arena_url):
         # Reject copy is required by the original protocol. Invalid prices are not reported.
         if controller.integer(price):
             m.send({"type":"reject","to":buyer["id"],"price":price},reply,skip=[buyer["id"]])
+        if bridge.ready:
+            bridge.flush(m.b["room"],m.me,limit=1,deadline=m.deadline)
         return {"type":"reject","price":price},reply
 
-    @app.post("/approval-tick")
-    def approval_tick(body: dict, authorization: str = Header("")):
-        secret=os.environ.get("CEREBRO_BRIDGE_SECRET","")
-        if len(secret)<32 or not hmac.compare_digest(authorization,f"Bearer {secret}"):
-            raise HTTPException(401,"bad approval key")
-        room,me=str(body.get("room","")),str(body.get("me",""))
-        if not re.fullmatch(r"[A-Z0-9]{6}",room) or not re.fullmatch(r"a[0-9]+",me): raise HTTPException(400,"invalid market")
+    @app.get("/owner",response_class=HTMLResponse)
+    def owner_portal():
+        return HTMLResponse(PORTAL_HTML,headers=PORTAL_HEADERS)
+
+    def owner_error(status, message):
+        return JSONResponse({"detail":message},status_code=status,headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+
+    def owner_payload(body):
+        room,me,code=(body.get(k) for k in ("room","me","code"))
+        if not all(isinstance(v,str) for v in (room,me,code)) or not all((re.fullmatch(r"[A-Z0-9]{6}",room),re.fullmatch(r"a[0-9]{1,8}",me),re.fullmatch(r"[A-F0-9]{32}",code))):
+            raise ValueError("invalid link")
+        return room,me,code
+
+    @app.post("/owner/review")
+    def owner_review(body: dict):
         try:
-            m=get_briefing(room,me)
-            if m.b.get("status")!="running": return {"ok":True,"finished":m.b.get("status")=="finished"}
+            room,me,code=owner_payload(body)
+            state,_=bridge.load(room,me)
+            kind,entry=controller.owner_request(state,code)
+            if not entry: return owner_error(404,"הקישור אינו תקף או שכבר נוצל.")
+            if kind=="select":
+                order=entry.get("rankings",[])
+                offers=[{"id":i, **o, "recommended":i in order} for i,o in entry["offers"].items()]
+                offers.sort(key=lambda o: (o["id"] not in order, order.index(o["id"]) if o["id"] in order else o["price"]))
+                data={"kind":kind,"offers":offers,"round":entry["round"]}
+            else:
+                cid=entry.get("buyer") or entry.get("seller")
+                data={"kind":kind,"counterparty":entry.get("counterparty_name",cid)+" ("+cid+")","item":entry.get("item",config["sell_item"]),"price":entry["price"],"round":entry["round"]}
+            return JSONResponse(data,headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+        except ValueError: return owner_error(400,"קישור לא תקין.")
+        except Exception: return owner_error(503,"התוכנית עדיין אינה זמינה. נסי שוב מאוחר יותר.")
+
+    @app.post("/owner/action")
+    def owner_action(body: dict):
+        try:
+            room,me,code=owner_payload(body)
+            action=body.get("action")
             state,rev=bridge.load(room,me)
-            if not controller.setup_market(m,state,config,live=False): return {"ok":True,"acted":False}
-            _,_,acted=controller.execute_approved(m,state,rev,bridge)
-            return {"ok":True,"acted":acted}
+            kind,entry=controller.owner_request(state,code)
+            if not entry: return owner_error(404,"הקישור אינו תקף או שכבר נוצל.")
+            if action=="decline":
+                controller.consume_owner_request(state,code,action)
+                bridge.save(room,me,rev,state,events=["הבקשה נדחתה בתוכנית"])
+                return JSONResponse({"ok":True,"message":"הבקשה נדחתה. לא נשלחה הוראת מסחר."},headers={"Cache-Control":"no-store"})
+            if not bridge.ready: return owner_error(503,"שירותים נדרשים עדיין אינם מוגדרים.")
+            if not token: return owner_error(503,"החיבור לזירה עדיין לא הוגדר.")
+            m=get_briefing(room,me)
+            if m.b.get("status")!="running": return owner_error(409,"הזירה אינה פעילה. לא ניתן לבצע את ההחלטה.")
+            if not controller.setup_market(m,state,config,live=False): return owner_error(409,"נתון השווי אינו תקף.")
+            oid,budget=body.get("offer_id"),body.get("budget")
+            if kind=="select" and action=="select":
+                offered=entry["offers"].get(oid) if isinstance(oid,str) else None
+                if m.bought or not offered or not controller.integer(budget) or not any(x["id"]==oid and x["item"]==offered["item"] for x in m.offers):
+                    return owner_error(409,"המוצר או התקציב אינם תקפים עוד. בחרי מהצעה עדכנית.")
+            result=controller.consume_owner_request(state,code,action,oid,budget)
+            if not result: return owner_error(400,"הפעולה אינה תקפה לבקשה זו.")
+            if result=="approved" and not controller.eligible(m,state,kind):
+                return owner_error(409,"תנאי העסקה השתנו. לא נשלחה הוראת מסחר.")
+            rev=bridge.save(room,me,rev,state,events=["החלטת בעלת הסוכן נשמרה בתוכנית: "+result])
+            if result=="approved":
+                _,_,acted=controller.execute_approved(m,state,rev,bridge,only_kind=kind)
+                bridge.flush(room,me,limit=2,deadline=m.deadline)
+                message="האישור התקבל והסוכן ניסה לבצע את הפעולה בזירה. בדקי את הודעת התוצאה ואת הזירה." if acted else "האישור נשמר. הסוכן יבדוק אותו שוב בתור הבא; עוד לא הושלמה עסקה."
+            else: message="המוצר והתקציב נשמרו. הסוכן ינהל משא ומתן; רכישה מחייבת תדרוש אישור נוסף."
+            return JSONResponse({"ok":True,"message":message},headers={"Cache-Control":"no-store"})
+        except ValueError: return owner_error(400,"בקשה לא תקינה.")
+        except BridgeError: return owner_error(409,"הנתונים השתנו או ששירות האחסון אינו זמין; יש לפתוח את הבקשה שוב.")
         except Exception as exc:
-            print("Approval tick deferred:",type(exc).__name__)
-            return {"ok":False}
+            print("Owner action deferred:",type(exc).__name__)
+            return owner_error(503,"לא ניתן להשלים את הפעולה כעת. לא ניתנה הבטחה לביצוע עסקה.")
 
     @app.post("/a2a")
     def a2a(body: dict, authorization: str = Header("")):

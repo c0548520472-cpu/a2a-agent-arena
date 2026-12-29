@@ -102,7 +102,7 @@ class TestCerebro(unittest.TestCase):
                 r=client.post("/a2a",json=body,headers={"Authorization":"Bearer "+pair_key("test-token","TEST12","a2")})
                 self.assertEqual(reply_data(r.json()),{"type":"ack"})
                 send.assert_not_called()
-        self.assertEqual(client.post("/approval-tick",json={"room":"TEST12","me":"a1"}).status_code,401)
+        self.assertEqual(client.post("/approval-tick",json={"room":"TEST12","me":"a1"}).status_code,404)
 
     def test_health_and_owner_only_openai_diagnostic(self):
         import os
