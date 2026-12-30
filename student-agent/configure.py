@@ -15,7 +15,8 @@ def main():
     ref={"market_cap_usd":amount,"as_of":as_of,"source":source}
     p=prices(config,ref)
     if not p:raise ValueError("Invalid valuation or outside arena limit")
-    config.update(start_price=p[0],min_price=p[1],buy_max_price=1,demo_only=False,market_reference=ref)
+    config.update(start_price=p[0],min_price=p[1],buy_max_price=1,demo_only=False,market_reference=ref,
+                  instructions="מקסמי את תמורת המכירה, נהלי משא ומתן תחרותי וחכם בלי לחשוף מגבלות. בחני את כל המוצרים, המליצי בעברית והמתיני לבחירת הבעלים ולאישור מפורש לכל עסקה.")
     print("\nPRIVATE—paste JSON into AGENT_CONFIG only; do not commit")
     print(json.dumps(config,ensure_ascii=False,separators=(",",":")))
 if __name__=="__main__":main()

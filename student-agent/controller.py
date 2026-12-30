@@ -15,19 +15,21 @@ def mail(title, body, code=None):
 def approval_fields():
     return {"code":nonce(), "expires_at":int(time.time())+86400}
 
-def sale_candidate(m, state, buyer, price):
+def sale_candidate(m, state, buyer, price, reason=""):
     if not integer(price) or price < m.config["min_price"] or buyer.get("bought_from") or buyer.get("status") == "dead":
         return []
     old = state.get("pending_sale")
     if old and (old.get("approved") or old.get("expires_at",0)>time.time()) and old["price"] >= price and old.get("buyer") in [o["id"] for o in m.others if not o.get("bought_from") and o.get("status") != "dead"]:
         return []
     access = approval_fields()
+    reason = m.safe_text(reason, "ההצעה מתאימה לבחינה לפי תנאי השוק.")
     state["pending_sale"] = {**access, "buyer":buyer["id"], "counterparty_name":str(buyer["name"])[:120], "price":price,
-                             "approved":False, "round":m.round}
+                             "approved":False, "round":m.round, "reason":reason}
     return [mail("בקשת אישור מכירה", f"מכירת חבילת Microsoft המדומה בלבד.\n"
         f"קונה: {buyer['name']} ({buyer['id']})\nמחיר: {price:,} יחידות = {price*1_000_000:,} דולר\n"
         f"שווי ייחוס: {state.get('reference',{}).get('as_of','לא ידוע')}"
         f"{' (נתון גיבוי/ישן)' if state.get('reference',{}).get('stale') else ''}.\n"
+        f"נימוק הסוכן: {reason}\n"
         "לאישור או לדחייה, לחצי על הקישור לתוכנית.\n"
         "לאישור אין תוקף אם המחיר, הקונה או מצב העסקה משתנים.", access["code"])]
 
@@ -95,10 +97,11 @@ def candidate_for_buy(m,state,negotiation):
     if state.get("last_attempt") == [target["id"],p]:
         return []
     access = approval_fields()
+    reason = m.safe_text(negotiation.get("reason") or negotiation.get("text") or "", "המוצר נבחר לאחר בחינת ההצעות.")
     state["pending_buy"] = {**access, "seller":target["id"],"counterparty_name":str(target["name"])[:120],"item":target["item"],
-                            "price":p,"approved":False,"round":m.round}
+                            "price":p,"approved":False,"round":m.round,"reason":reason}
     return [mail("בקשת אישור רכישה", f"מוכר: {target['name']} ({target['id']})\nמוצר: {target['item']}\n"
-            f"מחיר מוצע: {p:,} יחידות בזירה\nתקציב שבחרת: {selected['budget']:,}\n"
+            f"מחיר מוצע: {p:,} יחידות בזירה\nתקציב שבחרת: {selected['budget']:,}\nנימוק הסוכן: {reason}\n"
             "אישור בתוכנית מאפשר לשלוח בקשת buy מחייבת במחיר המדויק בלבד.", access["code"])]
 
 def owner_request(state, code):
@@ -159,7 +162,7 @@ def execute_approved(m,state,rev,bridge,only_kind=None):
         state.pop("pending_"+kind,None)
         if kind=="buy": state["last_attempt"] = [p["seller"],p["price"]]
         try:
-            rev=bridge.save(m.b["room"],m.me,rev,state,events=[f"אישור תקף נוצל: {kind} {p['price']}"])
+            rev=bridge.save(m.b["room"],m.me,rev,state,events=[f"אישור תקף נוצל: {kind} {p['price']} – {p.get('reason','')}"])
         except BridgeError:
             return state,rev,False
         if kind=="sale":

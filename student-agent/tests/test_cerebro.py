@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 from fastapi.testclient import TestClient
 import brain, controller
 from valuation import prices, refresh
@@ -107,7 +107,10 @@ class TestCerebro(unittest.TestCase):
     def test_health_and_owner_only_openai_diagnostic(self):
         import os
         secret = "x" * 32
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "fake-api-key"}, clear=True):
+        owner_secret = "y" * 32
+        fake = Mock(state_ready=True, mail_ready=False)
+        fake.redis.return_value = "OK"
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "fake-api-key", "OWNER_DIAGNOSTIC_TOKEN":owner_secret}, clear=True), patch("market_agent.Bridge",return_value=fake):
             app = build_agent(CONFIG, "Cerebro Capital", secret, brain, "https://arena.example.test")
             client = TestClient(app)
             health = client.get("/").json()
@@ -120,8 +123,14 @@ class TestCerebro(unittest.TestCase):
             with patch.object(brain, "ask_llm", return_value={"ok": True}) as llm:
                 self.assertEqual(client.post("/diagnostics/openai").status_code, 401)
                 llm.assert_not_called()
-                result = client.post("/diagnostics/openai", headers={"Authorization": "Bearer " + secret})
+                self.assertEqual(client.post("/diagnostics/openai", headers={"Authorization": "Bearer " + secret}).status_code,401)
+                llm.assert_not_called()
+                result = client.post("/diagnostics/openai", headers={"Authorization": "Bearer " + owner_secret})
                 self.assertTrue(result.json()["ok"])
+                llm.assert_called_once()
+                fake.redis.return_value = None
+                result = client.post("/diagnostics/openai", headers={"Authorization": "Bearer " + owner_secret})
+                self.assertEqual(result.json()["status"],"try_after_one_minute")
                 llm.assert_called_once()
 
 

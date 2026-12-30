@@ -54,18 +54,25 @@ class Market:
         parts = ([{"kind": "text", "text": text}] if text else []) + [{"kind": "data", "data": {"room": self.b["room"], "from": self.me, **data}}]
         remaining = self.deadline - time.monotonic()
         if remaining < 0.5: raise TimeoutError("Turn time exhausted")
-        r = httpx.post(target["url"], timeout=min(4, remaining), headers={"Authorization": f"Bearer {target['key']}"}, json={
+        # A real seller may need its own LLM call to answer a buy. Information
+        # messages and the arena itself still have the short ACK timeout.
+        timeout = 20 if data.get("type") == "buy" and target is not self.b["arena"] else 4
+        r = httpx.post(target["url"], timeout=min(timeout, remaining), headers={"Authorization": f"Bearer {target['key']}"}, json={
             "jsonrpc": "2.0", "id": str(uuid.uuid4()), "method": "message/send",
             "params": {"message": {"kind": "message", "role": "user", "messageId": mid, "parts": parts}}})
         r.raise_for_status(); return reply_data(r.json())
 
+    def safe_text(self, text, fallback="המהלך נבחר לפי תנאי השוק והכללים."):
+        """Public reasons must contain Hebrew and never expose numeric limits or links."""
+        text = str(text).strip()[:500]
+        if (not re.search(r"[א-ת]", text) or self.leaks(text)
+                or re.search(r"\d|@|https?://|מינימום|תקציב|רצפת מחיר|תקרת מחיר|minimum|budget|price floor|spending limit|reservation price", text, re.I)):
+            return fallback
+        return text
+
     def send(self, data, text="", skip=(), approved=False):
         """Send to the arena, then to one agent or to all. Returns (accepted by the arena, reply of a single recipient)."""
-        text = str(text)[:500]
-        # Preserve the starter's private-limit checks and prevent digit obfuscation.
-        # Public prices are carried in structured fields, never arbitrary LLM text.
-        if self.leaks(text) or re.search(r"\d|@|https?://|מינימום|תקציב|minimum|budget", text, re.I):
-            text = "המהלך נבחר לפי תנאי השוק והכללים." 
+        text = self.safe_text(text)
         price = data.get("price")
         if data["type"] in ("buy","sold") and not approved: return False, {}
         if data["type"] in ("offer", "sold") and (self.sold or not controller.integer(price) or price < self.config["min_price"]):
@@ -119,9 +126,17 @@ def build_agent(config, name, token, brain, arena_url):
 
     @app.post("/diagnostics/openai")
     def openai_diagnostic(authorization: str = Header("")):
-        """Owner-only, one small GPT request; no arena, email or trading actions."""
-        if len(token) < 32 or not hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
+        """Only the separate owner's key can trigger a billable diagnostic."""
+        secret = os.getenv("OWNER_DIAGNOSTIC_TOKEN", "")
+        if len(secret) < 32 or not hmac.compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
             raise HTTPException(401, "bad diagnostic key")
+        if not bridge.state_ready:
+            return {"ok": False, "status": "missing_settings"}
+        try:
+            if not bridge.redis("SET", "cc:v2:diagnostic-email", "1", "NX", "EX", 60):
+                return {"ok": False, "status": "try_after_one_minute"}
+        except BridgeError:
+            return {"ok": False, "status": "connection_failed"}
         return check_gpt()
 
     def check_gpt():
@@ -207,8 +222,9 @@ def build_agent(config, name, token, brain, arena_url):
             mails = []
             best = m.mine.get("best_bid") or {}
             owner = next((a for a in m.others if a["id"] == best.get("by")),None)
-            if not m.sold and owner and controller.integer(best.get("price")):
-                mails += controller.sale_candidate(m,state,owner,best["price"])
+            review = decision.get("sale_review")
+            if not m.sold and owner and controller.integer(best.get("price")) and isinstance(review,dict) and review.get("recommend") is True:
+                mails += controller.sale_candidate(m,state,owner,best["price"],review.get("reason"))
             negotiation = decision.get("negotiation")
             mails += controller.candidate_for_buy(m,state,negotiation)
             mails.append(controller.round_report(m,state,decision.get("rankings")))
@@ -226,7 +242,17 @@ def build_agent(config, name, token, brain, arena_url):
                     price, text = m.config["start_price"], "הצעת פתיחה לחבילה המדומה לפי שווי הייחוס."
                 elif m.mine["price"] < m.config["min_price"]:
                     price,text = m.config["min_price"],"עדכון הצעה בעקבות שווי הייחוס."
-                if controller.integer(price) and price >= m.config["min_price"] and price != m.mine.get("price"):
+                if controller.integer(price) and controller.integer(m.mine.get("price")) and price < m.mine["price"]:
+                    # At most a five-percent downward change in a round. The private
+                    # price floor remains a separate, non-negotiable guard.
+                    step_floor = (m.mine["price"] * 95 + 99) // 100
+                    if price < step_floor and price >= m.config["min_price"]:
+                        price, text = step_floor, "המחיר הותאם בהדרגה בהתאם להצעות בשוק."
+                if (controller.integer(price) and price >= m.config["min_price"]
+                        and price != m.mine.get("price")
+                        and not (isinstance(negotiation,dict) and (state.get("selected") or {}).get("id") == negotiation.get("to")
+                                 and negotiation.get("to") and not state.get("negotiated_round")
+                                 and m.mine.get("price") is not None and m.mine["price"] >= m.config["min_price"])):
                     ok,_ = m.send({"type":"offer","to":"all","item":m.config["sell_item"],
                                   "description":m.config.get("sell_description",""),"price":price},text)
                     bridge.event(m.b["room"],m.me,f"פרסום/עדכון מחיר {price}: {ok} – {text[:300]}")
@@ -252,19 +278,26 @@ def build_agent(config, name, token, brain, arena_url):
     def on_buy(m, buyer, price):
         # The protocol expects an immediate accept/reject. We never hold it open for email.
         # A later, exact owner's approval may send an arena-validated sold report.
-        reply = "תודה, העסקה לא אושרה בשלב זה."
+        reply = ("המוצר כבר נמכר." if m.sold else "תודה, המחיר אינו מתאים בשלב זה." if controller.integer(price) and price < config["min_price"]
+                 else "תודה, העסקה לא אושרה בשלב זה.")
         if not m.sold and controller.integer(price) and m.b.get("status")=="running" and bridge.ready:
             try:
                 state,rev=bridge.load(m.b["room"],m.me)
-                if controller.setup_market(m,state,config,live=False) and price >= m.config["min_price"]:
+                market_ready = controller.setup_market(m,state,config,live=False)
+                if market_ready and price < m.config["min_price"]:
+                    reply = "תודה על ההצעה, המחיר אינו מתאים בשלב זה."
+                elif market_ready and time.monotonic() < m.deadline - 10:
                     recommend, explanation=brain.answer(m,buyer,price)
-                    reply=str(explanation)[:400] or reply
+                    reason = m.safe_text(explanation, "ההצעה נבחנה בהתאם לתנאי השוק.")
+                    # Never let the natural-language answer contradict the protocol.
+                    if re.search(r"מאשר(?:ת)? את|מסכימ(?:ה|ים)|עסקה סגורה|מכרתי|נמכר|I accept|deal is closed|sold to you", reason, re.I):
+                        reason = "ההצעה נבחנה בהתאם לתנאי השוק."
                     if recommend:
-                        mails=controller.sale_candidate(m,state,buyer,price)
+                        mails=controller.sale_candidate(m,state,buyer,price,reason)
                         if mails:
-                            bridge.save(m.b["room"],m.me,rev,state,mails,[f"התקבלה הצעת {buyer['id']}: {price}"])
-                    # Wording never falsely promises acceptance.
-                    reply="ההצעה נרשמה; היא אינה מאושרת עדיין."
+                            bridge.save(m.b["room"],m.me,rev,state,mails,[f"התקבלה הצעת {buyer['id']}: {price} – {reason}"])
+                    # Keep the model's actual reason, but explicitly reject until approval.
+                    reply=m.safe_text("אין אישור לעסקה בשלב זה. "+reason, "ההצעה נבחנה; העסקה לא אושרה.")
             except Exception as exc:
                 print("Bid deferred:",type(exc).__name__)
         # Reject copy is required by the original protocol. Invalid prices are not reported.
@@ -356,14 +389,22 @@ def build_agent(config, name, token, brain, arena_url):
         if body.get("method") != "message/send": return {"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32601, "message": "Method not found"}}
         answer, text = {"type": "ack"}, ""
         if kind == "turn" and sender == "arena": on_turn(Market(data, config))
-        elif kind == "buy" and controller.integer(data.get("price")) and sender!="arena":
-            try:
-                m=get_briefing(room,str(data.get("to")))
-                buyer=next((a for a in m.others if a["id"]==sender),None)
-                if buyer: answer,text=on_buy(m,buyer,data["price"])
-                else: answer,text={"type":"reject","price":data["price"]},"קונה לא מוכר."
-            except Exception:
-                answer,text={"type":"reject","price":data["price"]},"לא ניתן לאשר את העסקה כעת."
+        elif kind == "buy":
+            if not controller.integer(data.get("price")) or sender == "arena":
+                answer,text={"type":"reject"},"בקשת הרכישה אינה תקינה."
+            else:
+                buy_deadline = time.monotonic() + 23
+                try:
+                    target = data.get("to")
+                    if not isinstance(target, str) or not re.fullmatch(r"a[0-9]{1,8}", target):
+                        raise ValueError("invalid target")
+                    m=get_briefing(room,target)
+                    m.deadline=min(m.deadline,buy_deadline)
+                    buyer=next((a for a in m.others if a["id"]==sender),None)
+                    if buyer: answer,text=on_buy(m,buyer,data["price"])
+                    else: answer,text={"type":"reject","price":data["price"]},"קונה לא מוכר."
+                except Exception:
+                    answer,text={"type":"reject","price":data["price"]},"לא ניתן לאשר את העסקה כעת."
         parts = ([{"kind": "text", "text": text}] if text else []) + [{"kind": "data", "data": answer}]
         return {"jsonrpc": "2.0", "id": body.get("id"), "result": {"kind": "message", "role": "agent", "messageId": str(uuid.uuid4()), "parts": parts}}
     return app
